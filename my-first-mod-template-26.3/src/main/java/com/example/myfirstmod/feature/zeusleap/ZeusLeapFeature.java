@@ -65,7 +65,13 @@ public final class ZeusLeapFeature {
 		ServerTickEvents.END_SERVER_TICK.register(ZeusLeapFeature::tickLeaps);
 		ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
 				!(entity instanceof ServerPlayer)
-						|| !isZeusDamage(source));
+						|| !isZeusDamage(source)
+						|| !isHoldingBlazeRod((ServerPlayer) entity));
+	}
+
+	public static boolean isHoldingBlazeRod(net.minecraft.world.entity.player.Player player) {
+		return player.getMainHandItem().is(Items.BLAZE_ROD)
+				|| player.getOffhandItem().is(Items.BLAZE_ROD);
 	}
 
 	private static boolean isZeusDamage(DamageSource source) {
