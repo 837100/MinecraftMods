@@ -6,6 +6,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -39,6 +40,12 @@ public final class StaticAuraFeature {
 			onlinePlayers.add(playerId);
 
 			if (!player.isAlive()) {
+				continue;
+			}
+
+			if (!player.getMainHandItem().is(Items.BLAZE_ROD)
+					&& !player.getOffhandItem().is(Items.BLAZE_ROD)) {
+				ACTIVE_AURAS.remove(playerId);
 				continue;
 			}
 
