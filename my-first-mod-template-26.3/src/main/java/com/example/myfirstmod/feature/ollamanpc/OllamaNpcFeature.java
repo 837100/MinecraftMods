@@ -17,15 +17,16 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.PermissionSet;
-import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.npc.InventoryCarrier;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.item.Item;
@@ -35,7 +36,6 @@ import net.minecraft.world.item.Items;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -43,8 +43,6 @@ public final class OllamaNpcFeature {
 	static final String NPC_NAME = "Ollama NPC";
 	private static final int FOLLOW_INTERVAL_TICKS = 10;
 	private static final double FOLLOW_DISTANCE_SQUARED = 25.0D;
-	private static final int MAX_COMMANDS_PER_MESSAGE = 8;
-	private static final int MAX_COMMAND_LENGTH = 512;
 	private static final double ACTION_SEARCH_RADIUS = 12.0D;
 	private static final double INTERACTION_DISTANCE_SQUARED = 9.0D;
 	private static final int ACTION_TIMEOUT_TICKS = 1200;
@@ -56,11 +54,8 @@ public final class OllamaNpcFeature {
 
 	public static void initialize() {
 		PayloadTypeRegistry.serverboundPlay().register(ActionPayload.TYPE, ActionPayload.CODEC);
-		PayloadTypeRegistry.serverboundPlay().register(CommandPayload.TYPE, CommandPayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(ActionPayload.TYPE,
 				(payload, context) -> context.server().execute(() -> startAction(context.player(), payload)));
-		ServerPlayNetworking.registerGlobalReceiver(CommandPayload.TYPE,
-				(payload, context) -> context.server().execute(() -> executeCommands(context.player(), payload)));
 		ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
 			if (entity instanceof Villager villager && isNpc(villager)) {
 				protectNpc(villager);
@@ -97,17 +92,12 @@ public final class OllamaNpcFeature {
 		return entity.hasCustomName() && NPC_NAME.equals(entity.getCustomName().getString());
 	}
 
-	static String commandSelector(UUID npcId) {
-		return "@e[tag=ollama_npc_" + npcId.toString().replace("-", "") + ",limit=1]";
-	}
-
 	private static void protectNpc(Villager villager) {
 		villager.setPermanentlyInvulnerable(true);
 		equipIfMissing(villager, EquipmentSlot.HEAD, Items.NETHERITE_HELMET);
 		equipIfMissing(villager, EquipmentSlot.CHEST, Items.NETHERITE_CHESTPLATE);
 		equipIfMissing(villager, EquipmentSlot.LEGS, Items.NETHERITE_LEGGINGS);
 		equipIfMissing(villager, EquipmentSlot.FEET, Items.NETHERITE_BOOTS);
-		villager.addTag("ollama_npc_" + villager.getUUID().toString().replace("-", ""));
 	}
 
 	private static void equipIfMissing(Villager villager, EquipmentSlot slot, Item item) {
@@ -159,18 +149,36 @@ public final class OllamaNpcFeature {
 			owner.sendSystemMessage(Component.literal("Ollama NPC is moving to attack " + monster.getName().getString() + "."));
 			return;
 		}
-		if (action.equals("mine")) {
-			BlockPos block = findMineTarget(level, villager, target);
-			if (block == null) {
-				owner.sendSystemMessage(Component.literal("No matching breakable block is nearby."));
+		if (action.equals("collect")) {
+			ItemEntity item = findItem(villager, target);
+			if (item == null) {
+				owner.sendSystemMessage(Component.literal("No matching dropped item is nearby."));
 				return;
 			}
 			clearMiningAnimation(state, villager);
-			state.action = CompanionAction.MINE;
+			state.action = CompanionAction.COLLECT;
+			state.targetEntityId = item.getUUID();
+			state.actionTicks = 0;
+			owner.sendSystemMessage(Component.literal("Ollama NPC is moving to collect the item."));
+			return;
+		}
+		if (action.equals("mine") || action.equals("harvest")) {
+			boolean harvest = action.equals("harvest");
+			BlockPos block = findMineTarget(level, villager, target, harvest);
+			if (block == null) {
+				owner.sendSystemMessage(Component.literal(harvest
+						? "No matching mature crop is nearby."
+						: "No matching breakable block is nearby."));
+				return;
+			}
+			clearMiningAnimation(state, villager);
+			state.action = harvest ? CompanionAction.HARVEST : CompanionAction.MINE;
 			state.miningPosition = block;
 			state.miningProgress = 0.0F;
 			state.actionTicks = 0;
-			owner.sendSystemMessage(Component.literal("Ollama NPC is moving to mine a nearby block."));
+			owner.sendSystemMessage(Component.literal(harvest
+					? "Ollama NPC is moving to harvest a nearby crop."
+					: "Ollama NPC is moving to mine a nearby block."));
 			return;
 		}
 		owner.sendSystemMessage(Component.literal("Ollama NPC received an unsupported physical action."));
@@ -186,7 +194,17 @@ public final class OllamaNpcFeature {
 				.orElse(null);
 	}
 
-	private static BlockPos findMineTarget(ServerLevel level, Villager villager, String target) {
+	private static ItemEntity findItem(Villager villager, String target) {
+		return villager.level().getEntitiesOfClass(ItemEntity.class,
+						villager.getBoundingBox().inflate(ACTION_SEARCH_RADIUS),
+						item -> item.isAlive() && matchesTarget(
+								BuiltInRegistries.ITEM.getKey(item.getItem().getItem()).getPath(), target))
+				.stream()
+				.min(java.util.Comparator.comparingDouble(villager::distanceToSqr))
+				.orElse(null);
+	}
+
+	private static BlockPos findMineTarget(ServerLevel level, Villager villager, String target, boolean matureCropOnly) {
 		BlockPos center = villager.blockPosition();
 		BlockPos closest = null;
 		double closestDistance = Double.MAX_VALUE;
@@ -196,9 +214,11 @@ public final class OllamaNpcFeature {
 			BlockState block = level.getBlockState(position);
 			float hardness = block.getDestroySpeed(level, position);
 			String blockId = BuiltInRegistries.BLOCK.getKey(block.getBlock()).getPath();
+			boolean matureCrop = block.getBlock() instanceof CropBlock crop && crop.isMaxAge(block);
 			if (position.getY() < center.getY()
 					|| villager.distanceToSqr(Vec3.atCenterOf(position)) < 2.25D
 					|| block.isAir() || block.hasBlockEntity() || hardness < 0.0F || hardness > 10.0F
+					|| (matureCropOnly && !matureCrop)
 					|| !matchesTarget(blockId, target)) {
 				continue;
 			}
@@ -221,6 +241,10 @@ public final class OllamaNpcFeature {
 				|| normalizedTarget.equals("hostile")
 				|| normalizedTarget.equals("hostile_mob")
 				|| normalizedTarget.equals("hostile_mobs")
+				|| normalizedTarget.equals("crop")
+				|| normalizedTarget.equals("crops")
+				|| normalizedTarget.equals("plant")
+				|| normalizedTarget.equals("plants")
 				|| id.contains(normalizedTarget);
 	}
 
@@ -229,79 +253,6 @@ public final class OllamaNpcFeature {
 			level.destroyBlockProgress(villager.getId(), state.miningPosition, -1);
 		}
 		villager.getNavigation().stop();
-	}
-
-	private static void executeCommands(ServerPlayer owner, CommandPayload payload) {
-		UUID npcId;
-		try {
-			npcId = UUID.fromString(payload.npcId());
-		} catch (IllegalArgumentException exception) {
-			return;
-		}
-
-		CompanionState state = COMPANIONS.get(npcId);
-		Villager villager = state == null ? null : state.villager;
-		MinecraftServer server = owner.level().getServer();
-		if (server == null
-				|| !server.isSingleplayer()
-				|| !server.isSingleplayerOwner(new NameAndId(owner.getGameProfile()))) {
-			owner.sendSystemMessage(Component.literal(
-					"Ollama NPC commands are only enabled for its owner in a local singleplayer world."));
-			return;
-		}
-		if (villager == null || !owner.getUUID().equals(state.ownerId) || !villager.isAlive()) {
-			owner.sendSystemMessage(Component.literal(
-					"Ollama NPC is not registered to you. Right-click the companion and try again."));
-			return;
-		}
-
-		String[] commands = payload.commands().split("\\R", -1);
-		if (commands.length == 0 || commands.length > MAX_COMMANDS_PER_MESSAGE) {
-			owner.sendSystemMessage(Component.literal("Ollama returned too many game commands."));
-			return;
-		}
-		List<String> validatedCommands = new ArrayList<>();
-		for (String rawCommand : commands) {
-			String command = rawCommand.strip();
-			if (command.isEmpty()) {
-				continue;
-			}
-			if (command.length() > MAX_COMMAND_LENGTH
-					|| command.startsWith("//")) {
-				owner.sendSystemMessage(Component.literal("Ollama returned an invalid game command."));
-				return;
-			}
-			if (command.startsWith("/")) {
-				command = command.substring(1);
-			}
-			if (command.isEmpty()) {
-				owner.sendSystemMessage(Component.literal("Ollama returned an invalid game command."));
-				return;
-			}
-			validatedCommands.add(command);
-		}
-		var source = server.createCommandSourceStack()
-				.withEntity(owner)
-				.withLevel(owner.level())
-				.withPosition(owner.position())
-				.withRotation(owner.getRotationVector())
-				.withPermission(PermissionSet.ALL_PERMISSIONS);
-
-		int executed = 0;
-		for (String command : validatedCommands) {
-			try {
-				server.getCommands().performPrefixedCommand(source, command);
-				executed++;
-			} catch (RuntimeException exception) {
-				MyFirstMod.LOGGER.warn("Could not execute Ollama NPC game command: {}", command, exception);
-				owner.sendSystemMessage(Component.literal(
-						"Ollama NPC could not execute a generated game command. See the game log for details."));
-				return;
-			}
-		}
-		if (executed > 0) {
-			owner.sendSystemMessage(Component.literal("Sent " + executed + " game command(s) to Minecraft."));
-		}
 	}
 
 	private static void tick(MinecraftServer server) {
@@ -361,7 +312,25 @@ public final class OllamaNpcFeature {
 			}
 			return;
 		}
-		if (state.action != CompanionAction.MINE || state.miningPosition == null) {
+		if (state.action == CompanionAction.COLLECT) {
+			Entity target = level.getEntity(state.targetEntityId);
+			if (!(target instanceof ItemEntity item) || !item.isAlive()) {
+				finishAction(state, owner, "The item is no longer available.");
+				return;
+			}
+			if (villager.distanceToSqr(item) > INTERACTION_DISTANCE_SQUARED) {
+				villager.getNavigation().moveTo(item, 1.0D);
+				return;
+			}
+			villager.getNavigation().stop();
+			InventoryCarrier.pickUpItem(level, villager, villager, item);
+			finishAction(state, owner, item.isAlive()
+					? "The villager could not collect the item."
+					: "Item collected.");
+			return;
+		}
+		if ((state.action != CompanionAction.MINE && state.action != CompanionAction.HARVEST)
+				|| state.miningPosition == null) {
 			finishAction(state, owner, "The task could not be completed.");
 			return;
 		}
@@ -387,7 +356,7 @@ public final class OllamaNpcFeature {
 		if (state.miningProgress >= 1.0F) {
 			level.destroyBlockProgress(villager.getId(), position, -1);
 			level.destroyBlock(position, true, villager, 1);
-			finishAction(state, owner, "Block mined.");
+			finishAction(state, owner, state.action == CompanionAction.HARVEST ? "Crop harvested." : "Block mined.");
 		}
 	}
 
@@ -405,7 +374,9 @@ public final class OllamaNpcFeature {
 	private enum CompanionAction {
 		NONE,
 		ATTACK,
-		MINE
+		COLLECT,
+		MINE,
+		HARVEST
 	}
 
 	public record ActionPayload(String npcId, String action, String target) implements CustomPacketPayload {
@@ -438,16 +409,4 @@ public final class OllamaNpcFeature {
 		}
 	}
 
-	public record CommandPayload(String npcId, String commands) implements CustomPacketPayload {
-		public static final Type<CommandPayload> TYPE = new Type<>(MyFirstMod.id("companion_commands"));
-		public static final StreamCodec<RegistryFriendlyByteBuf, CommandPayload> CODEC = StreamCodec.composite(
-				ByteBufCodecs.stringUtf8(36), CommandPayload::npcId,
-				ByteBufCodecs.stringUtf8(4096), CommandPayload::commands,
-				CommandPayload::new);
-
-		@Override
-		public Type<CommandPayload> type() {
-			return TYPE;
-		}
-	}
 }
