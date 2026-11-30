@@ -14,3 +14,4 @@
 - [Storm Sovereign 보스](features/storm-sovereign.md)
 - [정전기 오라](features/static-aura.md)
 - [Ollama 동료 NPC](features/ollama-npc.md)
+- [K2 소총](features/k2-rifle.md)

@@ -1,5 +1,6 @@
 package com.example.myfirstmod;
 
+import com.example.myfirstmod.feature.k2rifle.K2RifleFeature;
 import com.example.myfirstmod.feature.lightning.LightningStickFeature;
 import com.example.myfirstmod.feature.hunting.HuntingFeature;
 import com.example.myfirstmod.feature.ollamanpc.OllamaNpcFeature;
@@ -23,6 +24,7 @@ public class MyFirstMod implements ModInitializer {
 		OllamaNpcFeature.initialize();
 		StormSovereignFeature.initialize();
 		StaticAuraFeature.initialize();
+		K2RifleFeature.initialize();
 		LOGGER.info("My First Mod has been loaded successfully!");
 		LOGGER.info("Welcome to the server! This is a message from your first mod (Log version).");
 	}
